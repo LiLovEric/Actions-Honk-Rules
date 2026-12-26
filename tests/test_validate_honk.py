@@ -41,9 +41,14 @@ class ValidateHonkPathTests(unittest.TestCase):
                 os.chdir(cwd)
 
     def test_run_honk_resolves_relative_binary_before_chdir(self) -> None:
-        honk = Path("/tmp/honk-bin/honk-core-v0.1.0-beta.8-x86_64-unknown-linux-musl-full/honk-core")
+        candidates = [
+            Path("/tmp/honk-probe/honk-core"),
+            Path("/tmp/honk-bin/honk-core-v0.1.0-beta.8-x86_64-unknown-linux-musl-full/honk-core"),
+            ROOT / ".toolchain" / "honk" / "honk-core",
+        ]
+        honk = next((path for path in candidates if path.is_file()), None)
         geodata = Path("/tmp/geodata")
-        if not honk.is_file() or not (geodata / "geosite.dat").is_file():
+        if honk is None or not (geodata / "geosite.dat").is_file():
             self.skipTest("local honk binary or geodata is not available")
 
         cwd = Path.cwd()
