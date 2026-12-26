@@ -1,0 +1,48 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python syntax checks
+        run: |
+          python3 -m py_compile scripts/convert_rules.py scripts/validate_honk.py tests/test_convert_rules.py tests/test_validate_honk.py
+          python3 -m compileall -q scripts tests
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Fetch upstream rules
+        run: git clone --depth 1 --branch main https://github.com/Aethersailor/Custom_OpenClash_Rules.git upstream
+
+      - name: Fetch honk binary and geodata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch_toolchain.sh .toolchain
+
+      - name: Dry-run conversion
+        run: |
+          python3 scripts/convert_rules.py \
+            --upstream upstream \
+            --output dist \
+            --templates all \
+            --group-style both
+
+      - name: Validate with real honk binary
+        run: |
+          python3 scripts/validate_honk.py \
+            --honk .toolchain/honk/honk-core \
+            --output dist \
+            --geodata .toolchain/geodata

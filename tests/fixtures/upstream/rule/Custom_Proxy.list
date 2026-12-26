@@ -1,0 +1,3 @@
+DOMAIN,tailscale.example.test
+DOMAIN-SUFFIX,ip.example.test
+IP-CIDR,198.51.100.2/32,no-resolve

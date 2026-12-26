@@ -1,0 +1,172 @@
+name: Sync Honk Rules
+
+on:
+  workflow_dispatch:
+    inputs:
+      templates:
+        description: Templates to convert
+        type: choice
+        options:
+          - all
+          - standard
+          - lite
+          - full
+        default: all
+      group_style:
+        description: Group style
+        type: choice
+        options:
+          - both
+          - streamlined
+          - full
+        default: both
+      upstream_ref:
+        description: Aethersailor/Custom_OpenClash_Rules ref
+        type: string
+        default: main
+      publish_release:
+        description: Publish a dated GitHub Release
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      upstream_sha: ${{ steps.convert.outputs.upstream_sha }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch upstream rules
+        run: |
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/Aethersailor/Custom_OpenClash_Rules.git upstream
+          git -C upstream fetch --depth 1 origin "${{ inputs.upstream_ref }}"
+          git -C upstream checkout --detach FETCH_HEAD
+
+      - name: Fetch honk binary and geodata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch_toolchain.sh .toolchain
+
+      - name: Convert rules
+        id: convert
+        run: |
+          python3 scripts/convert_rules.py \
+            --upstream upstream \
+            --output dist \
+            --templates "${{ inputs.templates }}" \
+            --group-style "${{ inputs.group_style }}"
+          echo "upstream_sha=$(git -C upstream rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Validate with real honk binary
+        run: |
+          python3 scripts/validate_honk.py \
+            --honk .toolchain/honk/honk-core \
+            --output dist \
+            --geodata .toolchain/geodata
+
+      - name: Package release assets
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, tarfile
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          dist = Path("dist")
+          assets = Path("release-assets")
+          assets.mkdir(exist_ok=True)
+          summary = json.loads((dist / "conversion-summary.json").read_text(encoding="utf-8"))
+          tag = datetime.now(timezone.utc).strftime("rules-%Y.%m.%d-%H%M")
+          Path("release-assets/TAG").write_text(tag + "\n", encoding="utf-8")
+
+          variants = [item["name"] for item in summary["variants"]]
+          for variant in variants:
+              src = dist / variant
+              # Individual entry config plus a per-variant bundle.
+              (assets / f"{variant}-config.dae").write_bytes((src / "config.dae").read_bytes())
+              bundle = assets / f"{variant}.tar.gz"
+              with tarfile.open(bundle, "w:gz") as tar:
+                  tar.add(src, arcname=variant)
+
+          all_bundle = assets / "honk-rules-all.tar.gz"
+          with tarfile.open(all_bundle, "w:gz") as tar:
+              for variant in variants:
+                  tar.add(dist / variant, arcname=variant)
+              tar.add(dist / "conversion-summary.json", arcname="conversion-summary.json")
+
+          sums = []
+          for path in sorted(assets.iterdir()):
+              if path.name in {"SHA256SUMS.txt", "TAG", "NOTES.md"}:
+                  continue
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              sums.append(f"{digest}  {path.name}")
+          (assets / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+
+          lines = [
+              f"Upstream: Aethersailor/Custom_OpenClash_Rules `{summary['upstream_sha']}`",
+              f"Templates: `{os.environ.get('TEMPLATES', '')}`",
+              f"Group style: `{os.environ.get('GROUP_STYLE', '')}`",
+              "",
+              "| Variant | Routing rules | Source rules | Groups |",
+              "| --- | ---: | ---: | ---: |",
+          ]
+          for item in summary["variants"]:
+              lines.append(
+                  f"| `{item['name']}` | {item['routing_rules']} | {item['source_rules']} | {item['groups']} |"
+              )
+          lines += [
+              "",
+              "Assets:",
+              "- `*-config.dae`: ready-to-use entry configs",
+              "- `*.tar.gz`: per-variant bundles with `config.dae`, `secrets.dae.example`, and `rules.d/`",
+              "- `honk-rules-all.tar.gz`: every selected variant",
+              "- `SHA256SUMS.txt`: checksums",
+          ]
+          (assets / "NOTES.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print(tag)
+          PY
+          echo "release_tag=$(cat release-assets/TAG)" >> "$GITHUB_OUTPUT"
+        env:
+          TEMPLATES: ${{ inputs.templates }}
+          GROUP_STYLE: ${{ inputs.group_style }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: honk-rules
+          path: |
+            dist/
+            release-assets/
+
+  release:
+    needs: build
+    if: ${{ inputs.publish_release }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: honk-rules
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.release_tag }}
+          name: ${{ needs.build.outputs.release_tag }}
+          body_path: artifacts/release-assets/NOTES.md
+          files: |
+            artifacts/release-assets/*-config.dae
+            artifacts/release-assets/*.tar.gz
+            artifacts/release-assets/SHA256SUMS.txt
