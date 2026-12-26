@@ -1,0 +1,7 @@
+DOMAIN,controlplane.example.test
+DOMAIN-SUFFIX,example-direct.test
+DOMAIN-KEYWORD,synology
+IP-CIDR,192.0.2.10/32,no-resolve
+IP-CIDR6,2001:db8::/32,no-resolve
+DST-PORT,7844
+SRC-PORT,41641
