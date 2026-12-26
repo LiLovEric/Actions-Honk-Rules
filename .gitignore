@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.toolchain/
+dist/
+release-assets/
+upstream/
+*.tar.gz
+.DS_Store
