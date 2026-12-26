@@ -26,167 +26,239 @@ TEMPLATE_LABELS = {
 
 GROUP_STYLES = ("streamlined", "full")
 
-REGION_GROUPS = ("hk", "us", "jp", "sg", "tw", "kr")
+# Built-in Honk outbound targets must keep their exact English identifiers.
+BUILTIN_OUTBOUNDS = frozenset({"direct", "block", "must_direct", "must_rules"})
+GROUP_PROXY = "手动选择"
+GROUP_AUTO = "自动选择"
+GROUP_DIRECT_OUT = "全球直连"
+GROUP_FINAL = "漏网之鱼"
+GROUP_NONSTANDARD = "非标端口"
+GROUP_AI = "人工智能"
+GROUP_MEDIA = "国外媒体"
+GROUP_GAMING = "游戏平台"
+GROUP_BAHAMUT = "Bahamut"
+GROUP_HK = "香港节点"
+GROUP_TW = "台湾节点"
+
+# Always emitted so every variant can pin traffic to a region.
+REGION_GROUPS = (GROUP_HK, "美国节点", "日本节点", "新加坡节点", GROUP_TW, "韩国节点")
+# Present on the Full upstream template; emitted only when that template defines them.
+EXTRA_REGION_GROUPS = (
+    "加拿大节点",
+    "英国节点",
+    "法国节点",
+    "德国节点",
+    "荷兰节点",
+    "土耳其节点",
+    "俄罗斯节点",
+    "家宽节点",
+    "低倍率节点",
+)
+ALL_REGION_GROUPS = REGION_GROUPS + EXTRA_REGION_GROUPS
+
+# Honk group identifiers: unquoted UTF-8, no spaces, no quotes, no unsafe punctuation.
+HONK_GROUP_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z0-9_-]+$")
 
 # Clash PCRE lookaround is invalid in Rust regex. These patterns are verified
 # against honk's regex crate: (?i) plus explicit boundaries, no lookbehind.
 REGION_FILTERS = {
-    "hk": r"(?i)(香港|港|hong ?kong|九龙|kowloon|新界|沙田|荃湾|葵涌|(^|[^a-z0-9])(hk|hkg)([^a-z0-9]|$))",
-    "us": r"(?i)(美国|美國|美|波特兰|达拉斯|俄勒冈|俄勒岡|凤凰城|费利蒙|硅谷|拉斯维加斯|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|纽约|纽纽|亚特兰大|迈阿密|华盛顿|united ?states|america|(^|[^a-z0-9])(us|usa|jfk|ewr|iad|atl|ord|mia|nyc|lax|sfo|sea|dfw|sjc)([^a-z0-9]|$))",
-    "jp": r"(?i)(日本|川日|东京|大阪|泉日|埼玉|沪日|深日|japan|关西|kansai|(^|[^a-z0-9-])日([^a-z0-9]|$)|(^|[^a-z0-9])(jp|jpn|nrt|hnd|kix|tyo|osa)([^a-z0-9]|$))",
-    "sg": r"(?i)(新加坡|狮城|singapore|(^|[^a-z0-9隆])坡([^a-z0-9]|$)|(^|[^a-z0-9])(sg|sin)([^a-z0-9]|$))",
-    "tw": r"(?i)(台湾|台灣|台|臺|新北|彰化|taiwan|(^|[^a-z0-9])(tw|twn|tpe|roc)([^a-z0-9]|$))",
-    "kr": r"(?i)(韩国|韓國|korea|首尔|韩|韓|春川|chuncheon|(^|[^a-z0-9])(kr|kor|icn)([^a-z0-9]|$))",
+    GROUP_HK: r"(?i)(香港|港|hong ?kong|九龙|kowloon|新界|沙田|荃湾|葵涌|(^|[^a-z0-9])(hk|hkg)([^a-z0-9]|$))",
+    "美国节点": r"(?i)(美国|美國|美|波特兰|达拉斯|俄勒冈|俄勒岡|凤凰城|费利蒙|硅谷|拉斯维加斯|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|纽约|纽纽|亚特兰大|迈阿密|华盛顿|united ?states|america|(^|[^a-z0-9])(us|usa|jfk|ewr|iad|atl|ord|mia|nyc|lax|sfo|sea|dfw|sjc)([^a-z0-9]|$))",
+    "日本节点": r"(?i)(日本|川日|东京|大阪|泉日|埼玉|沪日|深日|japan|关西|kansai|(^|[^a-z0-9-])日([^a-z0-9]|$)|(^|[^a-z0-9])(jp|jpn|nrt|hnd|kix|tyo|osa)([^a-z0-9]|$))",
+    "新加坡节点": r"(?i)(新加坡|狮城|singapore|(^|[^a-z0-9隆])坡([^a-z0-9]|$)|(^|[^a-z0-9])(sg|sin)([^a-z0-9]|$))",
+    GROUP_TW: r"(?i)(台湾|台灣|台|臺|新北|彰化|taiwan|(^|[^a-z0-9])(tw|twn|tpe|roc)([^a-z0-9]|$))",
+    "韩国节点": r"(?i)(韩国|韓國|korea|首尔|韩|韓|春川|chuncheon|(^|[^a-z0-9])(kr|kor|icn)([^a-z0-9]|$))",
+    "加拿大节点": r"(?i)(加拿大|canada|渥太华|温哥华|卡尔加里|蒙特利尔|montreal|(^|[^a-z0-9])(ca|can|yvr|yyz|yul)([^a-z0-9]|$))",
+    "英国节点": r"(?i)(英国|britain|united ?kingdom|england|london|伦敦|曼彻斯特|manchester|(^|[^a-z0-9])(uk|gbr|lhr|man|gb)([^a-z0-9]|$))",
+    "法国节点": r"(?i)(法国|france|巴黎|马赛|marseille|(^|[^a-z0-9])(fr|cdg|mrs|fra)([^a-z0-9]|$))",
+    "德国节点": r"(?i)(德国|germany|柏林|法兰克福|frankfurt|慕尼黑|munich|(^|[^a-z0-9])(de|deu|muc)([^a-z0-9]|$))",
+    "荷兰节点": r"(?i)(荷兰|netherlands|阿姆斯特丹|amsterdam|(^|[^a-z0-9])(nl|nld|ams)([^a-z0-9]|$))",
+    "土耳其节点": r"(?i)(土耳其|turkey|türkiye|turkiye|(^|[^a-z0-9])(tr|tur|ist|ank)([^a-z0-9]|$))",
+    "俄罗斯节点": r"(?i)(俄罗斯|俄国|莫斯科|圣彼得堡|新西伯利亚|russia|(^|[^a-z0-9])(ru)([^a-z0-9]|$))",
+    "家宽节点": r"(?i)(家宽|家庭宽带|住宅|residential)",
+    "低倍率节点": r"(?i)(低倍|0\.[0-9]+ ?(x|倍)|倍率[:： ]?0?\.[0-9]+)",
 }
 
-# Clash group title -> ASCII honk group. DIRECT/REJECT stay builtin.
-CLASH_GROUP_ASCII = {
+# Clash titles whose sanitized form is not used as a Honk group identifier.
+# 全球直连 is a selectable wrapper; routing still targets builtin `direct`.
+CLASH_GROUP_OVERRIDES = {
     "🎯 全球直连": "direct",
-    "🚀 手动选择": "proxy",
-    "♻️ 自动选择": "auto",
-    "💬 即时通讯": "messaging",
-    "🌐 社交媒体": "social",
-    "🚀 GitHub": "github",
-    "🤖 ChatGPT": "chatgpt",
-    "🤖 AI服务": "ai",
-    "🤖 国外AI服务": "ai",
-    "🤖 国内AI服务": "aicn",
-    "🎶 TikTok": "tiktok",
-    "📹 YouTube": "youtube",
-    "🎥 Netflix": "netflix",
-    "🎥 DisneyPlus": "disney",
-    "🎥 HBO": "hbo",
-    "🎥 PrimeVideo": "primevideo",
-    "🎥 AppleTV+": "appletv",
-    "🎥 Emby": "emby",
-    "🎻 Spotify": "spotify",
-    "📺 Bahamut": "bahamut",
-    "🌎 国外媒体": "media",
-    "🛒 国外电商": "ecommerce",
-    "📢 谷歌FCM": "googlefcm",
-    "🇬 谷歌服务": "google",
-    "🍎 苹果服务": "apple",
-    "Ⓜ️ 微软服务": "microsoft",
-    "🎮 游戏平台": "games",
-    "🎮 Steam": "steam",
-    "🚀 测速工具": "speedtest",
-    "🐟 漏网之鱼": "final",
-    "🔀 非标端口": "nonstandard",
-    "📹 Zoom": "zoom",
-    "📞 Talkatone": "talkatone",
-    "📨 Telegram": "telegram",
-    "🎧 Discord": "discord",
-    "🤖 Grok": "grok",
-    "🤖 Copilot": "copilot",
-    "🤖 Claude": "claude",
-    "🤖 Gemini": "gemini",
-    "💾 OneDrive": "onedrive",
-    "📦 容器服务": "docker",
-    "💻 开发者服务": "dev",
-    "📚 学术资源": "scholar",
-    "📰 新闻资讯": "news",
-    "⏬ PT站点": "pt",
-    "💳 PayPal": "paypal",
-    "🪙 加密货币": "crypto",
-    "🌍 国外域名": "overseas",
-    "🇭🇰 香港节点": "hk",
-    "🇺🇸 美国节点": "us",
-    "🇯🇵 日本节点": "jp",
-    "🇸🇬 新加坡节点": "sg",
-    "🇼🇸 台湾节点": "tw",
-    "🇹🇼 台湾节点": "tw",
-    "🇰🇷 韩国节点": "kr",
+    "🎥 AppleTV+": "AppleTV",
     "DIRECT": "direct",
     "REJECT": "block",
     "REJECT-DROP": "block",
 }
 
+# Known upstream titles. Values are clean Honk names after stripping emoji/spaces.
+CLASH_GROUP_TITLES = (
+    "🎯 全球直连",
+    "🚀 手动选择",
+    "♻️ 自动选择",
+    "💬 即时通讯",
+    "🌐 社交媒体",
+    "🚀 GitHub",
+    "🤖 ChatGPT",
+    "🤖 AI服务",
+    "🤖 国外AI服务",
+    "🤖 国内AI服务",
+    "🎶 TikTok",
+    "📹 YouTube",
+    "🎥 Netflix",
+    "🎥 DisneyPlus",
+    "🎥 HBO",
+    "🎥 PrimeVideo",
+    "🎥 AppleTV+",
+    "🎥 Emby",
+    "🎻 Spotify",
+    "📺 Bahamut",
+    "🌎 国外媒体",
+    "🛒 国外电商",
+    "📢 谷歌FCM",
+    "🇬 谷歌服务",
+    "🍎 苹果服务",
+    "Ⓜ️ 微软服务",
+    "🎮 游戏平台",
+    "🎮 Steam",
+    "🚀 测速工具",
+    "🐟 漏网之鱼",
+    "🔀 非标端口",
+    "📹 Zoom",
+    "📞 Talkatone",
+    "📨 Telegram",
+    "🎧 Discord",
+    "🤖 Grok",
+    "🤖 Copilot",
+    "🤖 Claude",
+    "🤖 Gemini",
+    "💾 OneDrive",
+    "📦 容器服务",
+    "💻 开发者服务",
+    "📚 学术资源",
+    "📰 新闻资讯",
+    "⏬ PT站点",
+    "💳 PayPal",
+    "🪙 加密货币",
+    "🌍 国外域名",
+    "🇭🇰 香港节点",
+    "🇺🇸 美国节点",
+    "🇯🇵 日本节点",
+    "🇸🇬 新加坡节点",
+    "🇼🇸 台湾节点",
+    "🇹🇼 台湾节点",
+    "🇰🇷 韩国节点",
+    "🇨🇦 加拿大节点",
+    "🇬🇧 英国节点",
+    "🇫🇷 法国节点",
+    "🇩🇪 德国节点",
+    "🇳🇱 荷兰节点",
+    "🇹🇷 土耳其节点",
+    "🇷🇺 俄罗斯节点",
+    "🌐 其他地区",
+    "🏠 家宽节点",
+    "🐢 低倍率节点",
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+)
+
 GROUP_COMMENTS = {
-    "proxy": "手動選擇",
-    "auto": "自動選擇",
-    "directout": "全球直連（可選出站）",
-    "messaging": "即時通訊",
-    "social": "社交媒體",
-    "github": "GitHub",
-    "chatgpt": "ChatGPT",
-    "ai": "AI 服務",
-    "aicn": "國內 AI 服務",
-    "tiktok": "TikTok",
-    "youtube": "YouTube",
-    "netflix": "Netflix",
-    "disney": "DisneyPlus",
-    "hbo": "HBO",
-    "primevideo": "PrimeVideo",
-    "appletv": "AppleTV+",
-    "emby": "Emby",
-    "spotify": "Spotify",
-    "bahamut": "Bahamut",
-    "media": "國外媒體",
-    "ecommerce": "國外電商",
-    "googlefcm": "谷歌 FCM",
-    "google": "谷歌服務",
-    "apple": "蘋果服務",
-    "microsoft": "微軟服務",
-    "games": "遊戲平台",
-    "steam": "Steam",
-    "speedtest": "測速工具",
-    "final": "漏網之魚",
-    "nonstandard": "非標端口",
-    "zoom": "Zoom",
-    "talkatone": "Talkatone",
-    "telegram": "Telegram",
-    "discord": "Discord",
-    "grok": "Grok",
-    "copilot": "Copilot",
-    "claude": "Claude",
-    "gemini": "Gemini",
-    "onedrive": "OneDrive",
-    "docker": "容器服務",
-    "dev": "開發者服務",
-    "scholar": "學術資源",
-    "news": "新聞資訊",
-    "pt": "PT 站點",
-    "paypal": "PayPal",
-    "crypto": "加密貨幣",
-    "overseas": "國外域名",
-    "gaming": "遊戲",
-    "hk": "香港節點",
-    "us": "美國節點",
-    "jp": "日本節點",
-    "sg": "新加坡節點",
-    "tw": "台灣節點",
-    "kr": "韓國節點",
+    GROUP_PROXY: "手动选择：可切换自动、地区组与全部节点",
+    GROUP_AUTO: "自动选择：综合评分，切换后断开旧连线",
+    GROUP_DIRECT_OUT: "全球直连（可选出站，供策略组引用）",
+    "即时通讯": "即时通讯",
+    "社交媒体": "社交媒体",
+    "GitHub": "GitHub",
+    "ChatGPT": "ChatGPT",
+    "AI服务": "AI服务",
+    GROUP_AI: "人工智能（精简分组）",
+    "国外AI服务": "国外AI服务",
+    "国内AI服务": "国内AI服务",
+    "TikTok": "TikTok",
+    "YouTube": "YouTube",
+    "Netflix": "Netflix",
+    "DisneyPlus": "DisneyPlus",
+    "HBO": "HBO",
+    "PrimeVideo": "PrimeVideo",
+    "AppleTV": "AppleTV+",
+    "Emby": "Emby",
+    "Spotify": "Spotify",
+    GROUP_BAHAMUT: "Bahamut",
+    GROUP_MEDIA: "国外媒体",
+    "国外电商": "国外电商",
+    "谷歌FCM": "谷歌FCM",
+    "谷歌服务": "谷歌服务",
+    "苹果服务": "苹果服务",
+    "微软服务": "微软服务",
+    GROUP_GAMING: "游戏平台",
+    "Steam": "Steam",
+    "测速工具": "测速工具",
+    GROUP_FINAL: "漏网之鱼",
+    GROUP_NONSTANDARD: "非标端口",
+    "Zoom": "Zoom",
+    "Talkatone": "Talkatone",
+    "Telegram": "Telegram",
+    "Discord": "Discord",
+    "Grok": "Grok",
+    "Copilot": "Copilot",
+    "Claude": "Claude",
+    "Gemini": "Gemini",
+    "OneDrive": "OneDrive",
+    "容器服务": "容器服务",
+    "开发者服务": "开发者服务",
+    "学术资源": "学术资源",
+    "新闻资讯": "新闻资讯",
+    "PT站点": "PT站点",
+    "PayPal": "PayPal",
+    "加密货币": "加密货币",
+    "国外域名": "国外域名",
+    GROUP_HK: "香港节点",
+    "美国节点": "美国节点",
+    "日本节点": "日本节点",
+    "新加坡节点": "新加坡节点",
+    GROUP_TW: "台湾节点",
+    "韩国节点": "韩国节点",
+    "加拿大节点": "加拿大节点",
+    "英国节点": "英国节点",
+    "法国节点": "法国节点",
+    "德国节点": "德国节点",
+    "荷兰节点": "荷兰节点",
+    "土耳其节点": "土耳其节点",
+    "俄罗斯节点": "俄罗斯节点",
+    "其他地区": "其他地区",
+    "家宽节点": "家宽节点",
+    "低倍率节点": "低倍率节点",
 }
 
 STREAMLINED_MAP = {
     "direct": "direct",
     "block": "block",
-    "proxy": "proxy",
-    "auto": "auto",
-    "final": "proxy",
-    "nonstandard": "proxy",
-    "chatgpt": "ai",
-    "ai": "ai",
-    "aicn": "ai",
-    "grok": "ai",
-    "copilot": "ai",
-    "claude": "ai",
-    "gemini": "ai",
-    "tiktok": "media",
-    "youtube": "media",
-    "netflix": "media",
-    "disney": "media",
-    "hbo": "media",
-    "primevideo": "media",
-    "appletv": "media",
-    "emby": "media",
-    "spotify": "media",
-    "bahamut": "media",
-    "media": "media",
-    "news": "media",
-    "steam": "gaming",
-    "games": "gaming",
-    "gaming": "gaming",
+    GROUP_PROXY: GROUP_PROXY,
+    GROUP_AUTO: GROUP_AUTO,
+    GROUP_FINAL: GROUP_PROXY,
+    GROUP_NONSTANDARD: GROUP_PROXY,
+    "ChatGPT": GROUP_AI,
+    "AI服务": GROUP_AI,
+    "国外AI服务": GROUP_AI,
+    "国内AI服务": GROUP_AI,
+    "Grok": GROUP_AI,
+    "Copilot": GROUP_AI,
+    "Claude": GROUP_AI,
+    "Gemini": GROUP_AI,
+    GROUP_AI: GROUP_AI,
+    "TikTok": GROUP_MEDIA,
+    "YouTube": GROUP_MEDIA,
+    "Netflix": GROUP_MEDIA,
+    "DisneyPlus": GROUP_MEDIA,
+    "HBO": GROUP_MEDIA,
+    "PrimeVideo": GROUP_MEDIA,
+    "AppleTV": GROUP_MEDIA,
+    "Emby": GROUP_MEDIA,
+    "Spotify": GROUP_MEDIA,
+    GROUP_BAHAMUT: GROUP_MEDIA,
+    GROUP_MEDIA: GROUP_MEDIA,
+    "新闻资讯": GROUP_MEDIA,
+    "Steam": GROUP_GAMING,
+    GROUP_GAMING: GROUP_GAMING,
 }
 
 # Remote provider filename -> local source + subset.
@@ -487,17 +559,81 @@ def rule_to_matchers(rule: ClashRule) -> tuple[str, list[str]]:
     return "", []
 
 
+def sanitize_clash_group_title(title: str) -> str:
+    """Strip emoji, spaces, quotes, and Honk-unsafe punctuation from a Clash title."""
+    chars: list[str] = []
+    for ch in title:
+        if "\u4e00" <= ch <= "\u9fff" or (ch.isascii() and (ch.isalnum() or ch in "-_")):
+            chars.append(ch)
+    return "".join(chars)
+
+
+def assert_honk_group_name(name: str) -> None:
+    if name in BUILTIN_OUTBOUNDS or name in {"direct", "block"}:
+        return
+    if not HONK_GROUP_RE.fullmatch(name):
+        die(f"unsafe honk group name: {name!r}")
+    if any(ch in name for ch in " \t'\"/(),:{}&.+"):
+        die(f"honk group name contains forbidden characters: {name!r}")
+
+
+def map_clash_group(clash_group: str) -> str:
+    if clash_group in CLASH_GROUP_OVERRIDES:
+        name = CLASH_GROUP_OVERRIDES[clash_group]
+    else:
+        name = sanitize_clash_group_title(clash_group)
+        if not name:
+            die(f"unmapped clash group: {clash_group}")
+    if name not in {"direct", "block"}:
+        assert_honk_group_name(name)
+    return name
+
+
+def build_clash_group_map() -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    seen_honk: dict[str, str] = {}
+    for title in CLASH_GROUP_TITLES:
+        honk_name = map_clash_group(title)
+        mapping[title] = honk_name
+        if honk_name in {"direct", "block"}:
+            continue
+        previous = seen_honk.get(honk_name)
+        if previous and previous != title:
+            # 台湾节点 is declared with two flag emoji variants upstream.
+            if sanitize_clash_group_title(previous) == sanitize_clash_group_title(title):
+                continue
+            die(f"group name collision: {previous!r} and {title!r} -> {honk_name}")
+        seen_honk[honk_name] = title
+    reserved = {GROUP_DIRECT_OUT, GROUP_AI, GROUP_MEDIA, GROUP_GAMING, *ALL_REGION_GROUPS}
+    for name in reserved:
+        assert_honk_group_name(name)
+        if name in BUILTIN_OUTBOUNDS:
+            die(f"generated group collides with builtin outbound: {name}")
+    return mapping
+
+
+CLASH_GROUP_HONK = build_clash_group_map()
+
+
+def is_region_group(name: str) -> bool:
+    return name in ALL_REGION_GROUPS
+
+
 def resolve_outbound(clash_group: str, style: str) -> str:
-    ascii_name = CLASH_GROUP_ASCII.get(clash_group)
-    if ascii_name is None:
-        die(f"unmapped clash group: {clash_group}")
+    honk_name = CLASH_GROUP_HONK.get(clash_group)
+    if honk_name is None:
+        honk_name = map_clash_group(clash_group)
     if style == "streamlined":
-        return STREAMLINED_MAP.get(ascii_name, "proxy" if ascii_name not in REGION_GROUPS else ascii_name)
-    if ascii_name == "direct":
+        if honk_name in STREAMLINED_MAP:
+            return STREAMLINED_MAP[honk_name]
+        if is_region_group(honk_name) or honk_name in {"direct", "block", GROUP_PROXY, GROUP_AUTO}:
+            return honk_name
+        return GROUP_PROXY
+    if honk_name == "direct":
         return "direct"
-    if ascii_name == "block":
+    if honk_name == "block":
         return "block"
-    return ascii_name
+    return honk_name
 
 
 def utf8_len(text: str) -> int:
@@ -716,116 +852,129 @@ def assert_file_budget(path: Path, text: str) -> None:
         die(f"{path} is {size} bytes; exceeds recommended guard {GUARD_FILE_BYTES}")
 
 
+def collect_region_groups(tmpl: Template, style: str) -> list[str]:
+    regions = list(REGION_GROUPS)
+    if style != "full":
+        return regions
+    for clash_group in tmpl.groups:
+        honk_name = CLASH_GROUP_HONK.get(clash_group) or map_clash_group(clash_group)
+        if honk_name in EXTRA_REGION_GROUPS and honk_name not in regions:
+            regions.append(honk_name)
+    return regions
+
+
 def collect_template_groups(tmpl: Template, style: str) -> list[str]:
     names: list[str] = []
     seen: set[str] = set()
+    regions = collect_region_groups(tmpl, style)
 
     def add(name: str) -> None:
-        if name in {"direct", "block"}:
+        if name in {"direct", "block", "其他地区"}:
             return
+        assert_honk_group_name(name)
         if name not in seen:
             seen.add(name)
             names.append(name)
 
-    add("proxy")
-    add("auto")
-    add("directout")
-    for region in REGION_GROUPS:
+    add(GROUP_PROXY)
+    add(GROUP_AUTO)
+    add(GROUP_DIRECT_OUT)
+    for region in regions:
         add(region)
     if style == "streamlined":
-        for extra in ("ai", "media", "gaming"):
+        for extra in (GROUP_AI, GROUP_MEDIA, GROUP_GAMING):
             add(extra)
         return names
 
     for clash_group in tmpl.groups:
-        ascii_name = CLASH_GROUP_ASCII.get(clash_group)
-        if ascii_name:
-            add(ascii_name)
+        honk_name = CLASH_GROUP_HONK.get(clash_group) or map_clash_group(clash_group)
+        add(honk_name)
     for ruleset in tmpl.rulesets:
-        ascii_name = CLASH_GROUP_ASCII.get(ruleset.clash_group)
-        if ascii_name:
-            add(ascii_name)
+        honk_name = CLASH_GROUP_HONK.get(ruleset.clash_group) or map_clash_group(ruleset.clash_group)
+        add(honk_name)
+    collisions = [name for name in names if names.count(name) > 1]
+    if collisions:
+        die(f"duplicate honk groups: {sorted(set(collisions))}")
     return names
 
 
 def emit_groups(tmpl: Template, style: str) -> str:
     names = collect_template_groups(tmpl, style)
-    nested = ["auto", *REGION_GROUPS, "proxy"]
+    regions = collect_region_groups(tmpl, style)
     lines = ["group {"]
-    lines.append("    # 手動選擇：可切換自動、地區組與全部節點")
-    lines.append("    proxy {")
+    lines.append(f"    # {GROUP_COMMENTS[GROUP_PROXY]}")
+    lines.append(f"    {GROUP_PROXY} {{")
     lines.append("        filter: name(regex: '.')")
-    lines.append(f"        filter: group({', '.join(['auto', *REGION_GROUPS])})")
+    lines.append(f"        filter: group({', '.join([GROUP_AUTO, *regions])})")
     lines.append("        policy: selector")
-    lines.append("        default: auto")
+    lines.append(f"        default: {GROUP_AUTO}")
     lines.append("        interrupt_connections: true")
     lines.append("    }")
     lines.append("")
-    lines.append("    # 自動選擇：綜合評分，切換後斷開舊連線")
-    lines.append("    auto {")
+    lines.append(f"    # {GROUP_COMMENTS[GROUP_AUTO]}")
+    lines.append(f"    {GROUP_AUTO} {{")
     lines.append("        policy: score")
     lines.append("        check_url: 'https://www.gstatic.com/generate_204'")
     lines.append("        interrupt_connections: true")
     lines.append("    }")
     lines.append("")
-    lines.append("    # 全球直連可選出站，供策略組引用")
-    lines.append("    directout {")
+    lines.append(f"    # {GROUP_COMMENTS[GROUP_DIRECT_OUT]}")
+    lines.append(f"    {GROUP_DIRECT_OUT} {{")
     lines.append("        filter: name(direct)")
     lines.append("        policy: selector")
     lines.append("        default: direct")
     lines.append("        interrupt_connections: true")
     lines.append("    }")
 
-    for region in REGION_GROUPS:
+    for region in regions:
         pattern = REGION_FILTERS[region]
         if LOOKAROUND_RE.search(pattern):
             die(f"region filter for {region} still contains lookaround")
         lines.append("")
-        lines.append(f"    # {GROUP_COMMENTS[region]}")
+        lines.append(f"    # {GROUP_COMMENTS.get(region, region)}")
         lines.append(f"    {region} {{")
         lines.append(f"        filter: name(regex: {dae_quote(pattern)})")
         lines.append("        policy: score")
         lines.append("        check_url: 'https://www.gstatic.com/generate_204'")
         lines.append("        interrupt_connections: true")
-        lines.append("        final: proxy")
+        lines.append(f"        final: {GROUP_PROXY}")
         lines.append("    }")
 
-    service_names = [n for n in names if n not in {"proxy", "auto", "directout", *REGION_GROUPS}]
+    reserved = {GROUP_PROXY, GROUP_AUTO, GROUP_DIRECT_OUT, *regions}
+    service_names = [n for n in names if n not in reserved]
+    clash_titles_by_honk: dict[str, list[str]] = {}
+    for title, honk_name in CLASH_GROUP_HONK.items():
+        clash_titles_by_honk.setdefault(honk_name, []).append(title)
+    raw = tmpl.path.read_text(encoding="utf-8") if style == "full" else ""
     for name in service_names:
         comment = GROUP_COMMENTS.get(name, name)
         lines.append("")
         lines.append(f"    # {comment}")
         lines.append(f"    {name} {{")
-        members = ["proxy", "auto", *REGION_GROUPS]
-        clash_titles = [g for g, ascii_name in CLASH_GROUP_ASCII.items() if ascii_name == name]
+        members = [GROUP_PROXY, GROUP_AUTO, *regions]
+        clash_titles = clash_titles_by_honk.get(name, [])
         include_direct = False
+        first_direct = False
         if style == "full":
-            raw = tmpl.path.read_text(encoding="utf-8")
             for title in clash_titles:
                 for line in raw.splitlines():
                     if line.startswith("custom_proxy_group=") and line.split("=", 1)[1].startswith(title + "`"):
                         if "全球直连" in line or "DIRECT" in line:
                             include_direct = True
-        default = "proxy"
-        first_direct = False
-        if style == "full":
-            raw = tmpl.path.read_text(encoding="utf-8")
-            for title in clash_titles:
-                for line in raw.splitlines():
-                    if line.startswith("custom_proxy_group=") and line.split("=", 1)[1].startswith(title + "`"):
                         parts = line.split("`")
                         if len(parts) >= 3 and ("全球直连" in parts[2] or "DIRECT" in parts[2]):
                             first_direct = True
-        if name == "nonstandard":
-            members = ["final", "directout"] if style == "full" else ["proxy", "directout"]
-            default = "final" if style == "full" else "proxy"
-        elif name == "bahamut":
-            members = ["tw", "hk", "proxy", "directout"]
-            default = "tw"
+        default = GROUP_PROXY
+        if name == GROUP_NONSTANDARD:
+            members = [GROUP_FINAL, GROUP_DIRECT_OUT] if style == "full" else [GROUP_PROXY, GROUP_DIRECT_OUT]
+            default = GROUP_FINAL if style == "full" else GROUP_PROXY
+        elif name == GROUP_BAHAMUT:
+            members = [GROUP_TW, GROUP_HK, GROUP_PROXY, GROUP_DIRECT_OUT]
+            default = GROUP_TW
         elif include_direct:
-            members = ["directout", *members]
+            members = [GROUP_DIRECT_OUT, *members]
             if first_direct:
-                default = "directout"
+                default = GROUP_DIRECT_OUT
         lines.append(f"        filter: group({', '.join(members)})")
         lines.append("        policy: selector")
         lines.append(f"        default: {default}")
@@ -847,7 +996,7 @@ def emit_dns(direct_qnames: list[str], proxy_qnames: list[str]) -> str:
         "    upstream {",
         "        alidns: 'udp://223.5.5.5:53' -> direct",
         "        dnspod: 'udp://119.29.29.29:53' -> direct",
-        "        googledns: 'https://dns.google/dns-query' -> proxy",
+        f"        googledns: 'https://dns.google/dns-query' -> {GROUP_PROXY}",
         "        local: 'udp://127.0.0.1:53' -> direct",
         "    }",
         "    resolver {",
@@ -1079,7 +1228,7 @@ def emit_config(
 ) -> tuple[str, str, list[str], ConvertStats, str]:
     stats = ConvertStats(template=tmpl.name, style=style)
     remaining_lines: list[str] = []
-    fallback = "proxy"
+    fallback = GROUP_PROXY
     direct_dns: list[ClashRule] = []
     proxy_dns: list[ClashRule] = []
     source_rules = 0
@@ -1100,7 +1249,7 @@ def emit_config(
         outbound = resolve_outbound(ruleset.clash_group, style)
         if outbound == "direct":
             direct_dns.extend(rules)
-        elif outbound not in REGION_GROUPS:
+        elif not is_region_group(outbound):
             proxy_dns.extend(rules)
 
     groups_text = emit_groups(tmpl, style)

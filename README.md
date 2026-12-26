@@ -27,8 +27,8 @@ python3 scripts/validate_honk.py --honk .toolchain/honk/honk-core --output dist 
 
 | 檔名 | 說明 |
 | --- | --- |
-| `standard-streamlined` | 標準版 × 精簡分組（`proxy` / `ai` / `media` / `gaming` + 地區組） |
-| `standard-full` | 標準版 × 完整分組（保留模板內各業務組） |
+| `standard-streamlined` | 標準版 × 精簡分組（`手动选择` / `人工智能` / `国外媒体` / `游戏平台` + 地區組） |
+| `standard-full` | 標準版 × 完整分組（保留模板內各業務組，組名為去掉表情與空格後的簡體中文或品牌名） |
 | `lite-streamlined` | 輕量版 × 精簡分組 |
 | `lite-full` | 輕量版 × 完整分組 |
 | `full-streamlined` | 重度分流版 × 精簡分組 |
@@ -66,7 +66,9 @@ curl -L -o /etc/honk/data/geoip.dat \
 - `log_level: error`、`log_file: ''`（procd 轉到 `logread`）
 - `udp_check_dns: '8.8.8.8:53'`、`check_interval: 300s`
 - `experimental.native_api` 使用內建 UI，不含 `clash_api`
-- 自動組（`auto` 與各地區組）使用 `policy: score`，並設 `interrupt_connections: true`
+- 代理組名稱對齊上游模板：去掉表情、空格與 Honk 不安全標點後的簡體中文或品牌名，例如 `手动选择`、`自动选择`、`香港节点`、`ChatGPT`、`YouTube`、`漏网之鱼`。內建出站仍使用 `direct` / `block`
+- 組名不加引號，也不含空格；`routing`、`filter: group(...)`、`fallback:` 與 `default:` 都引用同一套未加引號的組名
+- 自動組（`自动选择` 與各地區組）使用 `policy: score`，並設 `interrupt_connections: true`
 - 手動 `selector` 組同樣 `interrupt_connections: true`，切換後會斷開舊連線
 - DNS：`client_subnet: auto`、本機 `local` 上游；`geosite:private` 走 local，廣告域名 reject
 - 路由開頭：組播 / dnsmasq / 私網直連，以及 `geosite:category-ads-all` 攔截
