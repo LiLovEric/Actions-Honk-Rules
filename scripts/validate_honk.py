@@ -31,6 +31,11 @@ def die(message: str) -> None:
     raise SystemExit(message)
 
 
+def resolve_cli_paths(honk: Path, output: Path, geodata: Path) -> tuple[Path, Path, Path]:
+    """Resolve CLI paths before honk is launched with cwd set to a temp workdir."""
+    return honk.expanduser().resolve(), output.expanduser().resolve(), geodata.expanduser().resolve()
+
+
 def copy_geodata(asset_dir: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for name in ("geosite.dat", "geoip.dat"):
@@ -41,6 +46,9 @@ def copy_geodata(asset_dir: Path, dest: Path) -> None:
 
 
 def run_honk(honk: Path, config: Path, workdir: Path, timeout: float = 20.0) -> str:
+    honk = honk.expanduser().resolve()
+    config = config.expanduser().resolve()
+    workdir = workdir.expanduser().resolve()
     env = os.environ.copy()
     env["DAE_LOCATION_ASSET"] = str(workdir)
     env["RUST_LOG"] = "info"
@@ -208,9 +216,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--geodata", required=True, type=Path)
     args = parser.parse_args(argv)
-    if not args.honk.is_file():
-        die(f"honk binary not found: {args.honk}")
-    validate_tree(args.honk, args.output, args.geodata)
+    honk, output, geodata = resolve_cli_paths(args.honk, args.output, args.geodata)
+    if not honk.is_file():
+        die(f"honk binary not found: {honk}")
+    if not output.is_dir():
+        die(f"output directory not found: {output}")
+    if not geodata.is_dir():
+        die(f"geodata directory not found: {geodata}")
+    validate_tree(honk, output, geodata)
     return 0
 
 
