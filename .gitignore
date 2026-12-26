@@ -4,6 +4,6 @@ __pycache__/
 .toolchain/
 dist/
 release-assets/
-upstream/
+/upstream/
 *.tar.gz
 .DS_Store
