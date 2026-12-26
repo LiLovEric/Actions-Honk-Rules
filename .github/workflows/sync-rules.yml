@@ -91,8 +91,8 @@ jobs:
           variants = [item["name"] for item in summary["variants"]]
           for variant in variants:
               src = dist / variant
-              # Individual entry config plus a per-variant bundle.
-              (assets / f"{variant}-config.dae").write_bytes((src / "config.dae").read_bytes())
+              # SSH one-file deploy uses the flattened config; web UI uses the split bundle.
+              (assets / f"{variant}-config.dae").write_bytes((src / "config.full.dae").read_bytes())
               bundle = assets / f"{variant}.tar.gz"
               with tarfile.open(bundle, "w:gz") as tar:
                   tar.add(src, arcname=variant)
@@ -126,10 +126,12 @@ jobs:
           lines += [
               "",
               "Assets:",
-              "- `*-config.dae`: ready-to-use entry configs",
-              "- `*.tar.gz`: per-variant bundles with `config.dae`, `secrets.dae.example`, and `rules.d/`",
+              "- `*.tar.gz`: recommended split bundles for `/etc/honk/` (`config.dae` + `routing-N.dae` + optional `rules.d/`). Every editable `.dae` is under Honk's 61440-byte web UI limit.",
               "- `honk-rules-all.tar.gz`: every selected variant",
+              "- `*-config.dae`: flattened SSH-only one-file configs. These exceed 61440 bytes and cannot be edited in the Honk web UI.",
               "- `SHA256SUMS.txt`: checksums",
+              "",
+              "Automatic groups use `policy: score` and `interrupt_connections: true`. Selector groups also set `interrupt_connections: true` so manual switches drop stale connections.",
           ]
           (assets / "NOTES.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
           print(tag)

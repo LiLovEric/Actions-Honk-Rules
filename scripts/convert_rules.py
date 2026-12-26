@@ -228,6 +228,11 @@ DOMAIN_RULE_TYPES = {
 IP_RULE_TYPES = {"IP-CIDR", "IP-CIDR6", "GEOIP"}
 PORT_RULE_TYPES = {"DST-PORT", "SRC-PORT"}
 
+# Honk native API / web UI rejects a single source write over 61,440 bytes.
+WEB_UI_MAX_BYTES = 61_440
+TARGET_FILE_BYTES = 45_000
+GUARD_FILE_BYTES = 55_000
+
 
 @dataclass
 class ClashRule:
@@ -495,6 +500,10 @@ def resolve_outbound(clash_group: str, style: str) -> str:
     return ascii_name
 
 
+def utf8_len(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
 def format_rule(matcher: str, args: list[str], outbound: str, must: bool = False) -> str:
     target = f"{outbound}(must)" if must else outbound
     if len(args) == 1:
@@ -504,7 +513,10 @@ def format_rule(matcher: str, args: list[str], outbound: str, must: bool = False
 
 
 def emit_rules_for_clash_rules(
-    rules: Iterable[ClashRule], outbound: str, must: bool = False
+    rules: Iterable[ClashRule],
+    outbound: str,
+    must: bool = False,
+    max_rule_bytes: int = TARGET_FILE_BYTES - 256,
 ) -> tuple[list[str], int]:
     lines: list[str] = []
     count = 0
@@ -522,7 +534,13 @@ def emit_rules_for_clash_rules(
         kind, args = rule_to_matchers(rule)
         count += 1
         if kind == batch_kind and kind in {"domain", "dip"}:
-            batch_args.extend(args)
+            candidate = batch_args + args
+            if utf8_len(format_rule(kind, candidate, outbound, must=must)) > max_rule_bytes:
+                flush()
+                batch_kind = kind
+                batch_args = list(args)
+            else:
+                batch_args = candidate
             continue
         flush()
         if kind in {"domain", "dip"}:
@@ -532,6 +550,170 @@ def emit_rules_for_clash_rules(
             lines.append(format_rule(kind, args, outbound, must=must))
     flush()
     return lines, count
+
+
+def split_matcher_args(inner: str) -> list[str]:
+    args: list[str] = []
+    buf: list[str] = []
+    quote = ""
+    for ch in inner:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch == ",":
+            item = "".join(buf).strip()
+            if item:
+                args.append(item)
+            buf = []
+            continue
+        buf.append(ch)
+    item = "".join(buf).strip()
+    if item:
+        args.append(item)
+    return args
+
+
+def wrap_routing(body_lines: list[str], header_comments: list[str] | None = None) -> str:
+    lines: list[str] = []
+    if header_comments:
+        lines.extend(header_comments)
+        lines.append("")
+    lines.append("routing {")
+    lines.extend(body_lines)
+    lines.append("}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def split_routing_blocks(lines: list[str]) -> list[str]:
+    """Group comments with the following rule so packing never splits a statement."""
+    blocks: list[str] = []
+    pending: list[str] = []
+    buf: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not buf and (not stripped or stripped.startswith("#")):
+            pending.append(line)
+            continue
+        buf.append(line)
+        if " -> " in line or stripped.startswith("fallback:"):
+            block_lines = pending + buf
+            blocks.append("\n".join(block_lines))
+            pending = []
+            buf = []
+    if buf:
+        blocks.append("\n".join(pending + buf))
+    elif pending:
+        blocks.append("\n".join(pending))
+    return blocks
+
+
+def split_oversized_rule_block(block: str, max_bytes: int) -> list[str]:
+    if utf8_len(block) <= max_bytes:
+        return [block]
+    lines = block.splitlines()
+    rule_idx = next((i for i, line in enumerate(lines) if " -> " in line or line.strip().endswith("(")), None)
+    if rule_idx is None:
+        return [block]
+    prefix = lines[:rule_idx]
+    rule_lines = lines[rule_idx:]
+    first = rule_lines[0].strip()
+    matcher = first.split("(", 1)[0]
+    if matcher not in {"domain", "dip"}:
+        return [block]
+    joined = "\n".join(rule_lines)
+    if "->" not in joined:
+        return [block]
+    left, _, right = joined.partition("->")
+    outbound = right.strip()
+    inner = left.split("(", 1)[1]
+    inner = inner.rsplit(")", 1)[0]
+    args = split_matcher_args(inner)
+    if len(args) <= 1:
+        return [block]
+    chunks: list[str] = []
+    current: list[str] = []
+    must = outbound.endswith("(must)")
+    outbound_name = outbound[: -len("(must)")] if must else outbound
+    for arg in args:
+        candidate = current + [arg]
+        rendered = format_rule(matcher, candidate, outbound_name, must=must)
+        trial = "\n".join(prefix + [rendered]) if not chunks else rendered
+        if current and utf8_len(trial) > max_bytes:
+            rendered_current = format_rule(matcher, current, outbound_name, must=must)
+            chunks.append("\n".join((prefix if not chunks else []) + [rendered_current]))
+            current = [arg]
+        else:
+            current = candidate
+    if current:
+        rendered_current = format_rule(matcher, current, outbound_name, must=must)
+        chunks.append("\n".join((prefix if not chunks else []) + [rendered_current]))
+    return chunks or [block]
+
+
+def pack_routing_files(
+    blocks: list[str],
+    fallback: str | None,
+    target_bytes: int = TARGET_FILE_BYTES,
+    header_comments: list[str] | None = None,
+) -> list[str]:
+    expanded: list[str] = []
+    max_block = target_bytes - 128
+    for block in blocks:
+        expanded.extend(split_oversized_rule_block(block, max_block))
+
+    files: list[list[str]] = []
+    current: list[str] = []
+
+    def body_size(body: list[str], with_fallback: bool) -> int:
+        lines = list(body)
+        if with_fallback and fallback is not None:
+            lines.append(f"    fallback: {fallback}")
+        comments = header_comments if not files else None
+        return utf8_len(wrap_routing(lines, comments))
+
+    for block in expanded:
+        block_lines = block.splitlines()
+        if current and body_size(current + block_lines, with_fallback=False) > target_bytes:
+            files.append(current)
+            current = block_lines
+        else:
+            current.extend(block_lines)
+    if fallback is not None:
+        if current and body_size(current, with_fallback=True) > target_bytes:
+            files.append(current)
+            current = []
+        files.append(current)
+        packed = []
+        for idx, body in enumerate(files):
+            comments = header_comments if idx == 0 else None
+            lines = list(body)
+            if idx == len(files) - 1:
+                lines.append(f"    fallback: {fallback}")
+            packed.append(wrap_routing(lines, comments))
+        return packed or [wrap_routing([f"    fallback: {fallback}"], header_comments)]
+
+    if current:
+        files.append(current)
+    packed = []
+    for idx, body in enumerate(files or [[]]):
+        comments = header_comments if idx == 0 else None
+        packed.append(wrap_routing(body, comments))
+    return packed
+
+
+def assert_file_budget(path: Path, text: str) -> None:
+    size = utf8_len(text)
+    if size >= WEB_UI_MAX_BYTES:
+        die(f"{path} is {size} bytes; Honk web UI limit is {WEB_UI_MAX_BYTES}")
+    if size > GUARD_FILE_BYTES:
+        die(f"{path} is {size} bytes; exceeds recommended guard {GUARD_FILE_BYTES}")
 
 
 def collect_template_groups(tmpl: Template, style: str) -> list[str]:
@@ -576,13 +758,14 @@ def emit_groups(tmpl: Template, style: str) -> str:
     lines.append(f"        filter: group({', '.join(['auto', *REGION_GROUPS])})")
     lines.append("        policy: selector")
     lines.append("        default: auto")
+    lines.append("        interrupt_connections: true")
     lines.append("    }")
     lines.append("")
-    lines.append("    # 自動選擇")
+    lines.append("    # 自動選擇：綜合評分，切換後斷開舊連線")
     lines.append("    auto {")
-    lines.append("        policy: urltest")
+    lines.append("        policy: score")
     lines.append("        check_url: 'https://www.gstatic.com/generate_204'")
-    lines.append("        tolerance: 50")
+    lines.append("        interrupt_connections: true")
     lines.append("    }")
     lines.append("")
     lines.append("    # 全球直連可選出站，供策略組引用")
@@ -590,6 +773,7 @@ def emit_groups(tmpl: Template, style: str) -> str:
     lines.append("        filter: name(direct)")
     lines.append("        policy: selector")
     lines.append("        default: direct")
+    lines.append("        interrupt_connections: true")
     lines.append("    }")
 
     for region in REGION_GROUPS:
@@ -600,9 +784,9 @@ def emit_groups(tmpl: Template, style: str) -> str:
         lines.append(f"    # {GROUP_COMMENTS[region]}")
         lines.append(f"    {region} {{")
         lines.append(f"        filter: name(regex: {dae_quote(pattern)})")
-        lines.append("        policy: urltest")
+        lines.append("        policy: score")
         lines.append("        check_url: 'https://www.gstatic.com/generate_204'")
-        lines.append("        tolerance: 50")
+        lines.append("        interrupt_connections: true")
         lines.append("        final: proxy")
         lines.append("    }")
 
@@ -645,6 +829,7 @@ def emit_groups(tmpl: Template, style: str) -> str:
         lines.append(f"        filter: group({', '.join(members)})")
         lines.append("        policy: selector")
         lines.append(f"        default: {default}")
+        lines.append("        interrupt_connections: true")
         lines.append("    }")
     lines.append("}")
     return "\n".join(lines)
@@ -655,6 +840,7 @@ def emit_dns(direct_qnames: list[str], proxy_qnames: list[str]) -> str:
         "dns {",
         "    use_host: true",
         "    ipversion_prefer: 4",
+        "    client_subnet: auto",
         "    cache {",
         "        size: 10000",
         "    }",
@@ -662,6 +848,7 @@ def emit_dns(direct_qnames: list[str], proxy_qnames: list[str]) -> str:
         "        alidns: 'udp://223.5.5.5:53' -> direct",
         "        dnspod: 'udp://119.29.29.29:53' -> direct",
         "        googledns: 'https://dns.google/dns-query' -> proxy",
+        "        local: 'udp://127.0.0.1:53' -> direct",
         "    }",
         "    resolver {",
         "        cn_direct {",
@@ -672,6 +859,8 @@ def emit_dns(direct_qnames: list[str], proxy_qnames: list[str]) -> str:
         "    }",
         "    routing {",
         "        qtype(https, svcb) -> reject(nodata)",
+        "        qname(geosite: private) -> local",
+        "        qname(geosite: category-ads-all) -> reject",
     ]
     # honk DNS matchers cannot span physical lines.
     for chunk in chunked(direct_qnames, 40):
@@ -681,7 +870,6 @@ def emit_dns(direct_qnames: list[str], proxy_qnames: list[str]) -> str:
     lines.extend(
         [
             "        qname(geosite: cn) -> cn_direct",
-            "        qname(geosite: geolocation-!cn) -> googledns",
             "        fallback: smart_cn",
             "    }",
             "}",
@@ -733,72 +921,23 @@ def convert_ruleset(
     return [], 0, []
 
 
-def emit_config(
-    upstream: Path,
-    tmpl: Template,
-    style: str,
-    upstream_sha: str,
-) -> tuple[str, ConvertStats, str]:
-    stats = ConvertStats(template=tmpl.name, style=style)
-    routing_lines = [
-        "routing {",
-        "    # 私網與本專案模板開頭的直連規則保持在最前",
-        "    domain(geosite: private) -> direct(must)",
-        "    dip(geoip: private) -> direct(must)",
-    ]
-    fallback = "proxy"
-    direct_dns: list[ClashRule] = []
-    proxy_dns: list[ClashRule] = []
-    source_rules = 0
-    emitted_private = False
+HEADER_ROUTING = [
+    "    dip(224.0.0.0/3, 'ff00::/8') -> direct(must)",
+    "    pname(dnsmasq) -> direct(must)",
+    "    domain(geosite: private) -> direct(must)",
+    "    dip(geoip: private) && !dport(53) -> direct(must)",
+    "    domain(geosite: category-ads-all) -> block",
+]
 
-    for ruleset in tmpl.rulesets:
-        kind, payload = classify_ruleset(ruleset.payload)
-        if kind == "final":
-            fallback = resolve_outbound(ruleset.clash_group, style)
-            continue
-        # Template already starts with private geosite/geoip; keep must versions once.
-        if kind in {"geosite", "geoip"} and payload.lower() == "private":
-            if not emitted_private:
-                emitted_private = True
-            continue
-        lines, count, rules = convert_ruleset(upstream, ruleset, style)
-        routing_lines.extend(lines)
-        source_rules += count
-        outbound = resolve_outbound(ruleset.clash_group, style)
-        if outbound == "direct":
-            direct_dns.extend(rules)
-        elif outbound not in REGION_GROUPS:
-            proxy_dns.extend(rules)
 
-    routing_lines.append(f"    fallback: {fallback}")
-    routing_lines.append("}")
-
-    groups_text = emit_groups(tmpl, style)
-    group_count = groups_text.count("policy:")
-    stats.routing_rules = sum(1 for line in routing_lines if " -> " in line or line.strip().startswith("fallback:"))
-    stats.source_rules = source_rules
-    stats.groups = group_count
-
-    dns_text = emit_dns(collect_dns_qnames(direct_dns), collect_dns_qnames(proxy_dns))
-    label = TEMPLATE_LABELS[tmpl.name]
-    style_label = "精簡分組" if style == "streamlined" else "完整分組"
-    config = "\n".join(
+def emit_global() -> str:
+    return "\n".join(
         [
-            f"# honk 路由配置：{label} × {style_label}",
-            f"# 來源：Aethersailor/Custom_OpenClash_Rules {tmpl.path.name}",
-            f"# 上游提交：{upstream_sha}",
-            "# 部署到 /etc/honk/config.dae，並提供同目錄 secrets.dae",
-            "",
-            "include {",
-            "    secrets.dae",
-            "}",
-            "",
             "global {",
             "    wan_interface: auto",
             "    lan_interface: 'br-lan'",
-            "    log_level: info",
-            "    log_file: 'honk.log'",
+            "    log_level: error",
+            "    log_file: ''",
             "    data_dir: '/etc/honk/data'",
             "    dial_mode: domain++",
             "    bootstrap_resolver: '223.5.5.5:53'",
@@ -806,44 +945,210 @@ def emit_config(
             "    nfqueue_enable: true",
             "    tcp_check_url: 'https://www.gstatic.com/generate_204'",
             "    tcp_check_http_method: HEAD",
-            "    check_interval: 30s",
+            "    udp_check_dns: '8.8.8.8:53'",
+            "    check_interval: 300s",
             "    check_tolerance: 50ms",
             "}",
+        ]
+    )
+
+
+def emit_experimental() -> str:
+    return "\n".join(
+        [
+            "experimental {",
+            "    native_api {",
+            "        enabled: true",
+            "        listen: '0.0.0.0:9527'",
+            "        password_auth: true",
+            "        allow_anonymous_loopback: false",
+            "        config_write: true",
+            "        ui: 'embedded'",
+            "    }",
+            "    cache_file {",
+            "        enabled: true",
+            "    }",
+            "}",
+        ]
+    )
+
+
+def emit_subscription_placeholder() -> str:
+    return "\n".join(
+        [
+            "# 在此填入節點或訂閱。請勿把真實訂閱提交到公開倉庫。",
+            "# node {",
+            "#     placeholder: 'socks5://127.0.0.1:1080'",
+            "# }",
+            "# subscription {",
+            "#     provider: 'https://example.com/subscription' {",
+            "#         interval: 6h",
+            "#         route: direct",
+            "#     }",
+            "# }",
+        ]
+    )
+
+
+def emit_entry_config(
+    label: str,
+    style_label: str,
+    tmpl: Template,
+    upstream_sha: str,
+    dns_text: str,
+    groups_text: str,
+    routing_files: list[str],
+) -> str:
+    include_lines = ["include {"]
+    for name in routing_files:
+        include_lines.append(f"    {name}")
+    include_lines.append("}")
+    return "\n".join(
+        [
+            f"# honk 路由配置：{label} × {style_label}",
+            f"# 來源：Aethersailor/Custom_OpenClash_Rules {tmpl.path.name}",
+            f"# 上游提交：{upstream_sha}",
+            "# 部署到 /etc/honk/：入口檔 config.dae 加上同目錄 routing-N.dae。",
+            "# 每個 .dae 都低於 Honk 網頁面板 61440 bytes 上限，可直接在面板編輯。",
+            "",
+            "\n".join(include_lines),
+            "",
+            emit_global(),
+            "",
+            emit_experimental(),
             "",
             dns_text,
             "",
             groups_text,
             "",
-            "\n".join(routing_lines),
+            "routing {",
+            "    # 迴圈防護、私網直連與廣告攔截保持在最前",
+            *HEADER_ROUTING,
+            "}",
+            "",
+            emit_subscription_placeholder(),
             "",
         ]
     )
-    return config, stats, fallback
 
 
-def emit_fragment(upstream: Path, filename: str, outbound: str) -> str:
+def emit_full_config(
+    label: str,
+    style_label: str,
+    tmpl: Template,
+    upstream_sha: str,
+    dns_text: str,
+    groups_text: str,
+    remaining_lines: list[str],
+    fallback: str,
+) -> str:
+    return "\n".join(
+        [
+            f"# honk 單檔路由配置：{label} × {style_label}",
+            f"# 來源：Aethersailor/Custom_OpenClash_Rules {tmpl.path.name}",
+            f"# 上游提交：{upstream_sha}",
+            "# 僅供 SSH 一次寫入 /etc/honk/config.dae。此檔超過 61440 bytes，無法在 Honk 網頁面板編輯。",
+            "# 面板部署請改用同變體的 config.dae + routing-N.dae 分割包。",
+            "",
+            emit_global(),
+            "",
+            emit_experimental(),
+            "",
+            dns_text,
+            "",
+            groups_text,
+            "",
+            "routing {",
+            "    # 迴圈防護、私網直連與廣告攔截保持在最前",
+            *HEADER_ROUTING,
+            *remaining_lines,
+            f"    fallback: {fallback}",
+            "}",
+            "",
+            emit_subscription_placeholder(),
+            "",
+        ]
+    )
+
+
+def emit_config(
+    upstream: Path,
+    tmpl: Template,
+    style: str,
+    upstream_sha: str,
+) -> tuple[str, str, list[str], ConvertStats, str]:
+    stats = ConvertStats(template=tmpl.name, style=style)
+    remaining_lines: list[str] = []
+    fallback = "proxy"
+    direct_dns: list[ClashRule] = []
+    proxy_dns: list[ClashRule] = []
+    source_rules = 0
+
+    for ruleset in tmpl.rulesets:
+        kind, payload = classify_ruleset(ruleset.payload)
+        if kind == "final":
+            fallback = resolve_outbound(ruleset.clash_group, style)
+            continue
+        # Header already emits private geosite/geoip with must.
+        if kind in {"geosite", "geoip"} and payload.lower() == "private":
+            continue
+        if kind == "geosite" and payload.lower() == "category-ads-all":
+            continue
+        lines, count, rules = convert_ruleset(upstream, ruleset, style)
+        remaining_lines.extend(lines)
+        source_rules += count
+        outbound = resolve_outbound(ruleset.clash_group, style)
+        if outbound == "direct":
+            direct_dns.extend(rules)
+        elif outbound not in REGION_GROUPS:
+            proxy_dns.extend(rules)
+
+    groups_text = emit_groups(tmpl, style)
+    group_count = groups_text.count("policy:")
+    dns_text = emit_dns(collect_dns_qnames(direct_dns), collect_dns_qnames(proxy_dns))
+    label = TEMPLATE_LABELS[tmpl.name]
+    style_label = "精簡分組" if style == "streamlined" else "完整分組"
+
+    packed = pack_routing_files(split_routing_blocks(remaining_lines), fallback)
+    routing_names = [f"routing-{idx}.dae" for idx in range(1, len(packed) + 1)]
+    config = emit_entry_config(label, style_label, tmpl, upstream_sha, dns_text, groups_text, routing_names)
+    full_config = emit_full_config(
+        label, style_label, tmpl, upstream_sha, dns_text, groups_text, remaining_lines, fallback
+    )
+
+    stats.routing_rules = (
+        len(HEADER_ROUTING)
+        + sum(1 for line in remaining_lines if " -> " in line)
+        + 1
+    )
+    stats.source_rules = source_rules
+    stats.groups = group_count
+    return config, full_config, packed, stats, fallback
+
+
+def emit_fragment(upstream: Path, filename: str, outbound: str) -> list[tuple[str, str]]:
     rel, kind = FRAGMENT_SOURCES[filename]
     rules = load_source_rules(upstream, rel, kind)
     body, _ = emit_rules_for_clash_rules(rules, outbound)
-    return "\n".join(
-        [
-            f"# 獨立規則片段：{filename}",
-            f"# 來源：{rel}",
-            "# 注意：honk 會先執行入口檔 routing，再執行 include 檔 routing。",
-            "# 若要維持自訂規則優先順序，請把這些規則寫進入口檔，或只 include 本片段。",
-            "",
-            "routing {",
-            *body,
-            "}",
-            "",
-        ]
-    )
+    comments = [
+        f"# 獨立規則片段：{filename}",
+        f"# 來源：{rel}",
+        "# 注意：honk 會先執行入口檔 routing，再執行 include 檔 routing。",
+        "# 分割包的入口檔已包含完整路由；這些片段僅供自行掛載自訂列表。",
+        "# 每個片段都低於 Honk 網頁面板 61440 bytes 上限。",
+    ]
+    packed = pack_routing_files(split_routing_blocks(body), fallback=None, header_comments=comments)
+    if len(packed) == 1:
+        return [(filename, packed[0])]
+    stem = filename[: -len(".dae")]
+    return [(f"{stem}-{idx}.dae", text) for idx, text in enumerate(packed, start=1)]
 
 
 def emit_secrets_example() -> str:
     return "\n".join(
         [
-            "# 複製為 secrets.dae 後填入節點或訂閱。",
+            "# 可選：複製為 secrets.dae 後填入節點或訂閱。",
+            "# 入口檔不再 include secrets.dae；若要使用，請自行加入 include。",
             "# 請勿把真實訂閱提交到公開倉庫。",
             "",
             "node {",
@@ -915,10 +1220,25 @@ def convert(
         for style in selected_styles(group_style):
             variant = f"{template_name}-{style}"
             variant_dir = output / variant
+            if variant_dir.exists():
+                for stale in variant_dir.rglob("*"):
+                    if stale.is_file():
+                        stale.unlink()
             rules_dir = variant_dir / "rules.d"
             rules_dir.mkdir(parents=True, exist_ok=True)
-            config, stats, _fallback = emit_config(upstream, tmpl, style, sha)
-            (variant_dir / "config.dae").write_text(config, encoding="utf-8")
+            config, full_config, packed, stats, _fallback = emit_config(upstream, tmpl, style, sha)
+            config_path = variant_dir / "config.dae"
+            config_path.write_text(config, encoding="utf-8")
+            assert_file_budget(config_path, config)
+            full_path = variant_dir / "config.full.dae"
+            full_path.write_text(full_config, encoding="utf-8")
+            routing_files = []
+            for idx, text in enumerate(packed, start=1):
+                name = f"routing-{idx}.dae"
+                path = variant_dir / name
+                path.write_text(text, encoding="utf-8")
+                assert_file_budget(path, text)
+                routing_files.append(f"{variant}/{name}")
             (variant_dir / "secrets.dae.example").write_text(secrets, encoding="utf-8")
             fragment_targets = {
                 "custom_direct.dae": "direct",
@@ -934,9 +1254,11 @@ def convert(
             else:
                 wanted.append("steam_cdn.dae")
             for frag in wanted:
-                text = emit_fragment(upstream, frag, fragment_targets[frag])
-                (rules_dir / frag).write_text(text, encoding="utf-8")
-                summary["fragments"].append(f"{variant}/rules.d/{frag}")
+                for frag_name, text in emit_fragment(upstream, frag, fragment_targets[frag]):
+                    path = rules_dir / frag_name
+                    path.write_text(text, encoding="utf-8")
+                    assert_file_budget(path, text)
+                    summary["fragments"].append(f"{variant}/rules.d/{frag_name}")
             summary["variants"].append(
                 {
                     "name": variant,
@@ -946,6 +1268,10 @@ def convert(
                     "source_rules": stats.source_rules,
                     "groups": stats.groups,
                     "config": f"{variant}/config.dae",
+                    "full_config": f"{variant}/config.full.dae",
+                    "routing_files": routing_files,
+                    "config_bytes": utf8_len(config),
+                    "full_config_bytes": utf8_len(full_config),
                 }
             )
 

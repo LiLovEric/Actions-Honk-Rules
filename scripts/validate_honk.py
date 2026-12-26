@@ -13,6 +13,9 @@ import tempfile
 import time
 from pathlib import Path
 
+WEB_UI_MAX_BYTES = 61_440
+GUARD_FILE_BYTES = 55_000
+
 FAIL_MARKERS = (
     "fatal error",
     "Error:",
@@ -24,7 +27,13 @@ FAIL_MARKERS = (
     "legacy-include-opener",
     "mixed-dns-routing",
     "mixed-dns-cache",
+    "honk_config::diagnostic",
+    "legacy-config-warning",
+    "unknown-key",
+    "udp_check_dns",
 )
+
+SKIP_SIZE_NAMES = {"config.full.dae"}
 
 
 def die(message: str) -> None:
@@ -45,13 +54,33 @@ def copy_geodata(asset_dir: Path, dest: Path) -> None:
         shutil.copy2(src, dest / name)
 
 
+def file_size(path: Path) -> int:
+    return path.stat().st_size
+
+
+def assert_split_file_sizes(variant_dir: Path) -> None:
+    dae_files = sorted(variant_dir.rglob("*.dae"))
+    if not dae_files:
+        die(f"no .dae files under {variant_dir}")
+    for path in dae_files:
+        if path.name in SKIP_SIZE_NAMES:
+            continue
+        size = file_size(path)
+        if size >= WEB_UI_MAX_BYTES:
+            die(f"{path} is {size} bytes; Honk web UI limit is {WEB_UI_MAX_BYTES}")
+        if size > GUARD_FILE_BYTES:
+            die(f"{path} is {size} bytes; exceeds recommended guard {GUARD_FILE_BYTES}")
+
+
 def run_honk(honk: Path, config: Path, workdir: Path, timeout: float = 20.0) -> str:
     honk = honk.expanduser().resolve()
     config = config.expanduser().resolve()
     workdir = workdir.expanduser().resolve()
     env = os.environ.copy()
     env["DAE_LOCATION_ASSET"] = str(workdir)
+    # Published configs use log_level: error; raise the filter so startup is visible.
     env["RUST_LOG"] = "info"
+    data_dir = workdir / "data"
     proc = subprocess.Popen(
         [
             str(honk),
@@ -59,6 +88,8 @@ def run_honk(honk: Path, config: Path, workdir: Path, timeout: float = 20.0) -> 
             str(config),
             "--mock-ebpf",
             "--disable-timestamp",
+            "--data-dir",
+            str(data_dir),
         ],
         cwd=str(workdir),
         env=env,
@@ -112,32 +143,36 @@ def run_honk(honk: Path, config: Path, workdir: Path, timeout: float = 20.0) -> 
             extra, _ = proc.communicate(timeout=5)
         if extra:
             text += extra
+        for marker in FAIL_MARKERS:
+            if marker in text:
+                die(f"honk reported {marker!r} for {config}:\n{text}")
         return text
     finally:
         if proc.poll() is None:
             proc.kill()
 
 
-def prepare_entry(config: Path, workdir: Path) -> Path:
-    dest = workdir / "config.dae"
-    shutil.copy2(config, dest)
-    secrets_example = config.parent / "secrets.dae.example"
-    secrets = workdir / "secrets.dae"
-    if secrets_example.is_file():
-        shutil.copy2(secrets_example, secrets)
-    elif not secrets.exists():
-        secrets.write_text(
-            "node {\n    placeholder: 'socks5://127.0.0.1:1080'\n}\n",
-            encoding="utf-8",
-        )
+def relax_validation_config(text: str, workdir: Path) -> str:
     # mock-ebpf warns when NFQUEUE is requested; keep production defaults in
     # published configs and only relax the copied validation file.
-    text = dest.read_text(encoding="utf-8")
     text = text.replace("nfqueue_enable: true", "nfqueue_enable: false")
     text = text.replace("data_dir: '/etc/honk/data'", f"data_dir: '{workdir / 'data'}'")
-    dest.write_text(text, encoding="utf-8")
+    if "placeholder:" not in text:
+        text += "\nnode {\n    placeholder: 'socks5://127.0.0.1:1080'\n}\n"
+    return text
+
+
+def prepare_bundle(config: Path, workdir: Path) -> Path:
+    variant_dir = config.parent
+    for src in variant_dir.rglob("*"):
+        if src.is_file():
+            dest = workdir / src.relative_to(variant_dir)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+    entry = workdir / "config.dae"
+    entry.write_text(relax_validation_config(entry.read_text(encoding="utf-8"), workdir), encoding="utf-8")
     (workdir / "data").mkdir(exist_ok=True)
-    return dest
+    return entry
 
 
 def wrap_fragment(fragment: Path, workdir: Path) -> Path:
@@ -146,7 +181,6 @@ def wrap_fragment(fragment: Path, workdir: Path) -> Path:
         "\n".join(
             [
                 "include {",
-                "    secrets.dae",
                 f"    {fragment.name}",
                 "}",
                 "",
@@ -154,6 +188,11 @@ def wrap_fragment(fragment: Path, workdir: Path) -> Path:
                 "    wan_interface: auto",
                 "    nfqueue_enable: false",
                 f"    data_dir: '{workdir / 'data'}'",
+                "    log_file: ''",
+                "}",
+                "",
+                "node {",
+                "    placeholder: 'socks5://127.0.0.1:1080'",
                 "}",
                 "",
                 "group {",
@@ -180,10 +219,6 @@ def wrap_fragment(fragment: Path, workdir: Path) -> Path:
         encoding="utf-8",
     )
     shutil.copy2(fragment, workdir / fragment.name)
-    (workdir / "secrets.dae").write_text(
-        "node {\n    placeholder: 'socks5://127.0.0.1:1080'\n}\n",
-        encoding="utf-8",
-    )
     (workdir / "data").mkdir(exist_ok=True)
     return dest
 
@@ -194,20 +229,48 @@ def validate_tree(honk: Path, output: Path, geodata: Path) -> None:
     if not configs:
         die(f"no config.dae files under {output}")
     for config in configs:
+        variant_dir = config.parent
+        routing_files = sorted(variant_dir.glob("routing-*.dae"))
+        if not routing_files:
+            die(f"missing split routing files next to {config}")
+        include_text = config.read_text(encoding="utf-8")
+        for routing in routing_files:
+            if routing.name not in include_text:
+                die(f"{config} does not include {routing.name}")
+        last = routing_files[-1].read_text(encoding="utf-8")
+        if "fallback:" not in last:
+            die(f"{routing_files[-1]} is missing fallback")
+        assert_split_file_sizes(variant_dir)
         with tempfile.TemporaryDirectory(prefix="honk-validate-") as tmp:
             workdir = Path(tmp)
             copy_geodata(geodata, workdir)
-            entry = prepare_entry(config, workdir)
+            entry = prepare_bundle(config, workdir)
             print(f"validate {config}")
             run_honk(honk, entry, workdir)
+        full_config = variant_dir / "config.full.dae"
+        if full_config.is_file():
+            with tempfile.TemporaryDirectory(prefix="honk-full-") as tmp:
+                workdir = Path(tmp)
+                copy_geodata(geodata, workdir)
+                dest = workdir / "config.dae"
+                dest.write_text(
+                    relax_validation_config(full_config.read_text(encoding="utf-8"), workdir),
+                    encoding="utf-8",
+                )
+                (workdir / "data").mkdir(exist_ok=True)
+                print(f"validate {full_config}")
+                run_honk(honk, dest, workdir)
     for fragment in fragments:
+        size = file_size(fragment)
+        if size >= WEB_UI_MAX_BYTES:
+            die(f"{fragment} is {size} bytes; Honk web UI limit is {WEB_UI_MAX_BYTES}")
         with tempfile.TemporaryDirectory(prefix="honk-frag-") as tmp:
             workdir = Path(tmp)
             copy_geodata(geodata, workdir)
             entry = wrap_fragment(fragment, workdir)
             print(f"validate {fragment}")
             run_honk(honk, entry, workdir)
-    print(f"validated {len(configs)} configs and {len(fragments)} fragments")
+    print(f"validated {len(configs)} split configs and {len(fragments)} fragments")
 
 
 def main(argv: list[str] | None = None) -> int:
