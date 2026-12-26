@@ -55,7 +55,8 @@ def copy_geodata(asset_dir: Path, dest: Path) -> None:
 
 
 def file_size(path: Path) -> int:
-    return path.stat().st_size
+    # Honk's web UI limit is measured in UTF-8 bytes, not Unicode characters.
+    return len(path.read_bytes())
 
 
 def assert_split_file_sizes(variant_dir: Path) -> None:
@@ -196,22 +197,22 @@ def wrap_fragment(fragment: Path, workdir: Path) -> Path:
                 "}",
                 "",
                 "group {",
-                "    proxy {",
+                "    手动选择 {",
                 "        filter: name('placeholder')",
                 "        policy: selector",
                 "    }",
-                "    final {",
-                "        filter: group(proxy)",
+                "    漏网之鱼 {",
+                "        filter: group(手动选择)",
                 "        policy: selector",
                 "    }",
-                "    nonstandard {",
-                "        filter: group(proxy)",
+                "    非标端口 {",
+                "        filter: group(手动选择)",
                 "        policy: selector",
                 "    }",
                 "}",
                 "",
                 "routing {",
-                "    fallback: proxy",
+                "    fallback: 手动选择",
                 "}",
                 "",
             ]

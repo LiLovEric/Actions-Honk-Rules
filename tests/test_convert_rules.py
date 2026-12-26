@@ -85,12 +85,12 @@ class ConvertRulesTests(unittest.TestCase):
             self.assertNotIn("policy: urltest", text)
             self.assertIn("policy: score", text)
             self.assertGreaterEqual(text.count("interrupt_connections: true"), 8)
-            self.assertIn("\n    auto {\n        policy: score\n", text)
-            self.assertIn("\n    jp {\n", text)
-            jp = text.split("\n    jp {\n", 1)[1].split("\n    }", 1)[0]
+            self.assertIn("\n    自动选择 {\n        policy: score\n", text)
+            self.assertIn("\n    日本节点 {\n", text)
+            jp = text.split("\n    日本节点 {\n", 1)[1].split("\n    }", 1)[0]
             self.assertIn("policy: score", jp)
             self.assertIn("interrupt_connections: true", jp)
-            proxy = text.split("\n    proxy {\n", 1)[1].split("\n    }", 1)[0]
+            proxy = text.split("\n    手动选择 {\n", 1)[1].split("\n    }", 1)[0]
             self.assertIn("policy: selector", proxy)
             self.assertIn("interrupt_connections: true", proxy)
 
@@ -100,11 +100,13 @@ class ConvertRulesTests(unittest.TestCase):
             cr.convert(FIXTURE, out, "standard", "streamlined")
             entry = (out / "standard-streamlined" / "config.dae").read_text(encoding="utf-8")
             routing = (out / "standard-streamlined" / "routing-1.dae").read_text(encoding="utf-8")
-            self.assertIn("domain(geosite: openai) -> ai", routing)
-            self.assertIn("domain(geosite: youtube) -> media", routing)
-            self.assertIn("domain(geosite: steam) -> gaming", routing)
-            self.assertNotIn("\n    youtube {", entry)
-            self.assertIn("\n    proxy {", entry)
+            self.assertIn("domain(geosite: openai) -> 人工智能", routing)
+            self.assertIn("domain(geosite: youtube) -> 国外媒体", routing)
+            self.assertIn("domain(geosite: steam) -> 游戏平台", routing)
+            self.assertNotIn("\n    YouTube {", entry)
+            self.assertIn("\n    手动选择 {", entry)
+            self.assertNotIn("\n    proxy {", entry)
+            self.assertNotIn("\n    ai {", entry)
 
     def test_full_style_keeps_service_groups(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -112,9 +114,10 @@ class ConvertRulesTests(unittest.TestCase):
             cr.convert(FIXTURE, out, "standard", "full")
             entry = (out / "standard-full" / "config.dae").read_text(encoding="utf-8")
             routing = (out / "standard-full" / "routing-1.dae").read_text(encoding="utf-8")
-            for name in ("chatgpt", "youtube", "netflix", "github", "steam", "final"):
+            for name in ("ChatGPT", "YouTube", "Netflix", "GitHub", "Steam", "漏网之鱼"):
                 self.assertIn(f"\n    {name} {{", entry)
-            self.assertIn("domain(geosite: openai) -> chatgpt", routing)
+            self.assertIn("domain(geosite: openai) -> ChatGPT", routing)
+            self.assertIn("fallback: 漏网之鱼", routing)
             fragment = next((out / "standard-full" / "rules.d").glob("custom_direct*.dae"))
             self.assertIn("keyword: synology", fragment.read_text(encoding="utf-8"))
 
@@ -127,16 +130,42 @@ class ConvertRulesTests(unittest.TestCase):
     def test_pack_routing_files_respects_target_and_keeps_fallback_last(self) -> None:
         rules = [cr.ClashRule("DOMAIN-SUFFIX", f"host{i}.example.test") for i in range(4000)]
         lines, _ = cr.emit_rules_for_clash_rules(rules, "direct")
-        packed = cr.pack_routing_files(cr.split_routing_blocks(lines), "proxy")
+        packed = cr.pack_routing_files(cr.split_routing_blocks(lines), "手动选择")
         self.assertGreater(len(packed), 1)
         for text in packed:
+            self.assertEqual(cr.utf8_len(text), len(text.encode("utf-8")))
             self.assertLessEqual(cr.utf8_len(text), cr.TARGET_FILE_BYTES)
             self.assertLess(cr.utf8_len(text), cr.WEB_UI_MAX_BYTES)
-        self.assertIn("fallback: proxy", packed[-1])
+        self.assertIn("fallback: 手动选择", packed[-1])
         self.assertNotIn("fallback:", packed[0])
         joined = "\n".join(packed)
         self.assertIn("full: host0.example.test", joined)
         self.assertIn("full: host3999.example.test", joined)
+
+    def test_sanitize_clash_group_titles(self) -> None:
+        self.assertEqual(cr.sanitize_clash_group_title("🚀 手动选择"), "手动选择")
+        self.assertEqual(cr.sanitize_clash_group_title("🇭🇰 香港节点"), "香港节点")
+        self.assertEqual(cr.sanitize_clash_group_title("📢 谷歌FCM"), "谷歌FCM")
+        self.assertEqual(cr.sanitize_clash_group_title("🤖 AI服务"), "AI服务")
+        self.assertEqual(cr.map_clash_group("🎥 AppleTV+"), "AppleTV")
+        self.assertEqual(cr.map_clash_group("🎯 全球直连"), "direct")
+        self.assertEqual(cr.map_clash_group("REJECT"), "block")
+        self.assertEqual(cr.utf8_len("香港节点"), 12)
+        self.assertNotEqual(cr.utf8_len("香港节点"), len("香港节点"))
+
+    def test_generated_group_names_are_unique_and_honk_safe(self) -> None:
+        mapped = [name for name in cr.CLASH_GROUP_HONK.values() if name not in {"direct", "block"}]
+        names = sorted(set(mapped))
+        self.assertEqual(len(names), len(set(mapped)))
+        taiwan_titles = [title for title, name in cr.CLASH_GROUP_HONK.items() if name == "台湾节点"]
+        self.assertGreaterEqual(len(taiwan_titles), 2)
+        for name in names:
+            self.assertRegex(name, cr.HONK_GROUP_RE)
+            self.assertNotIn(" ", name)
+            self.assertNotIn("'", name)
+            self.assertNotIn('"', name)
+        reserved = {"手动选择", "自动选择", "全球直连", "人工智能", "国外媒体", "游戏平台", *cr.ALL_REGION_GROUPS}
+        self.assertTrue(reserved.isdisjoint({"direct", "block"}))
 
     def test_all_six_variants_and_fragments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -162,11 +191,20 @@ class ConvertRulesTests(unittest.TestCase):
                 routing_files = sorted(variant_dir.glob("routing-*.dae"))
                 self.assertTrue(routing_files)
                 self.assertIn("fallback:", routing_files[-1].read_text(encoding="utf-8"))
+                entry = (variant_dir / "config.dae").read_text(encoding="utf-8")
+                self.assertIn("domain(geosite: private) -> direct(must)", entry)
+                self.assertIn("domain(geosite: category-ads-all) -> block", entry)
+                self.assertNotIn("-> proxy", entry)
+                self.assertNotIn("'手动选择'", entry)
+                self.assertNotIn('"手动选择"', entry)
                 for path in variant_dir.rglob("*.dae"):
+                    raw = path.read_bytes()
+                    self.assertEqual(len(raw), cr.utf8_len(raw.decode("utf-8")), path)
                     if path.name == "config.full.dae":
                         continue
-                    self.assertLess(path.stat().st_size, cr.WEB_UI_MAX_BYTES, path)
-                    self.assertLessEqual(path.stat().st_size, cr.GUARD_FILE_BYTES, path)
+                    self.assertLess(len(raw), cr.TARGET_FILE_BYTES, path)
+                    self.assertLess(len(raw), cr.WEB_UI_MAX_BYTES, path)
+                    self.assertLessEqual(len(raw), cr.GUARD_FILE_BYTES, path)
                 fragments = list((variant_dir / "rules.d").glob("custom_direct*.dae"))
                 self.assertTrue(fragments)
                 fragment = fragments[0].read_text(encoding="utf-8")
